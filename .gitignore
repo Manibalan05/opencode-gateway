@@ -1,0 +1,18 @@
+# Dependencies and build artefacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local runtime state
+gateway.log
+gateway.pid
+*.tar.gz
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.playwright-mcp/
+*.bak
+.env

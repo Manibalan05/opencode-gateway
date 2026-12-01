@@ -1,0 +1,32 @@
+name: opencode-gateway
+
+services:
+  gateway:
+    build:
+      context: .
+      args:
+        OPENCODE_VERSION: "2.4.3"
+    image: opencode-gateway:local
+    container_name: opencode-gateway
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-local-secret}
+      GATEWAY_HOST: "0.0.0.0"
+      GATEWAY_PORT: "8765"
+      GATEWAY_MODEL: ${GATEWAY_MODEL:-}
+      OPENCODE_PORT: "49380"
+    volumes:
+      - opencode-data:/home/app/.local/share/opencode
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Optional: tool-calling passthrough to OpenRouter.
+    # - ${HOME}/.config/opencode/.secrets/openrouter_api_key:/home/app/.config/opencode/.secrets/openrouter_api_key:ro
+
+volumes:
+  opencode-data:
