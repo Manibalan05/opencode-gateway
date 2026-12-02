@@ -55,15 +55,15 @@ MAX_PROMPT = 100_000
 TOOL_MODEL_MAP = {
     "default": "nvidia/nemotron-3.5-super-vl:free",
     "nemotron": "nvidia/nemotron-3.5-super-vl:free",
-    "cohere": "cohere/north-mini-code:free",
-    "dots": "dots-studio/dots-3-note-preview:free",
-    "lfm": "liquid/lfm-3-1.7b:free",
 }
 DEFAULT_TOOL_MODEL = "nvidia/nemotron-3.5-super-vl:free"
 OPENROUTER_KEY_FILE = Path(HOME) / ".config/opencode/.secrets/openrouter_api_key"
 
 
 def openrouter_key():
+    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if key:
+        return key
     try:
         return OPENROUTER_KEY_FILE.read_text().strip()
     except OSError:
@@ -114,6 +114,177 @@ def anthropic_messages(body):
             )
         messages.append({"role": m.get("role", "user"), "content": content})
     return messages
+
+
+def openrouter_chat(payload, timeout=180):
+    """POST a chat-completions payload to OpenRouter. None if unavailable."""
+    key = openrouter_key()
+    if not key:
+        return None
+    try:
+        conn = http.client.HTTPSConnection("openrouter.ai", timeout=timeout)
+        conn.request(
+            "POST", "/api/v1/chat/completions", json.dumps(payload).encode(),
+            {"Content-Type": "application/json",
+             "Authorization": f"Bearer {key}",
+             "HTTP-Referer": "http://localhost",
+             "X-Title": "opencode-gateway"})
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+    except OSError as exc:
+        sys.stderr.write(f"tool upstream unreachable: {exc}\n")
+        return None
+    if resp.status >= 400:
+        sys.stderr.write(f"tool upstream {resp.status}: {raw[:400]!r}\n")
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def block_text(content):
+    """Flatten a string or a list of content blocks into plain text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            b.get("text", "") for b in content
+            if isinstance(b, dict) and "text" in b)
+    return ""
+
+
+def responses_messages(body):
+    """Convert a Responses API body into OpenAI-style chat messages.
+
+    Handles message items plus the function_call / function_call_output pairs
+    Codex sends between turns, so tool loops survive.
+    """
+    messages = []
+    instructions = body.get("instructions")
+    if isinstance(instructions, str) and instructions.strip():
+        messages.append({"role": "system", "content": instructions})
+
+    payload = body.get("input")
+    if isinstance(payload, str):
+        messages.append({"role": "user", "content": payload})
+        return messages
+
+    for item in payload or []:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "function_call":
+            call = {"id": item.get("call_id") or item.get("id"),
+                    "type": "function",
+                    "function": {"name": item.get("name"),
+                                 "arguments": item.get("arguments") or "{}"}}
+            if messages and messages[-1].get("tool_calls"):
+                messages[-1]["tool_calls"].append(call)
+            else:
+                messages.append({"role": "assistant", "content": None,
+                                 "tool_calls": [call]})
+        elif kind == "function_call_output":
+            messages.append({"role": "tool",
+                             "tool_call_id": item.get("call_id"),
+                             "content": str(item.get("output") or "")})
+        elif kind in (None, "message") or "role" in item:
+            role = item.get("role") or "user"
+            if role == "developer":
+                role = "system"
+            messages.append({"role": role, "content": block_text(item.get("content"))})
+    return messages
+
+
+def responses_tools(tools):
+    """Responses-format function tools -> chat-completions tools."""
+    out = []
+    for tool in tools or []:
+        if tool.get("type") != "function" or not tool.get("name"):
+            continue
+        out.append({"type": "function", "function": {
+            "name": tool["name"],
+            "description": tool.get("description") or "",
+            "parameters": tool.get("parameters") or {"type": "object", "properties": {}},
+        }})
+    return out
+
+
+def anthropic_chat_messages(body):
+    """Convert Anthropic messages (with tool blocks) into chat messages."""
+    messages = []
+    system = block_text(body.get("system")).strip()
+    if system:
+        messages.append({"role": "system", "content": system})
+
+    for m in body.get("messages") or []:
+        content = m.get("content")
+        if isinstance(content, str):
+            messages.append({"role": m.get("role", "user"), "content": content})
+            continue
+
+        texts, calls, results = [], [], []
+        for b in content or []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "text":
+                texts.append(b.get("text", ""))
+            elif b.get("type") == "tool_use":
+                calls.append({"id": b.get("id"), "type": "function",
+                              "function": {"name": b.get("name"),
+                                           "arguments": json.dumps(b.get("input") or {})}})
+            elif b.get("type") == "tool_result":
+                results.append({"role": "tool", "tool_call_id": b.get("tool_use_id"),
+                                "content": block_text(b.get("content"))})
+        if results:
+            messages.extend(results)
+            if texts:
+                messages.append({"role": "user", "content": "\n".join(texts)})
+            continue
+        message = {"role": m.get("role", "user"), "content": "\n".join(texts)}
+        if calls:
+            message["tool_calls"] = calls
+        messages.append(message)
+    return messages
+
+
+def anthropic_tools(tools):
+    """Anthropic tool definitions -> chat-completions tools."""
+    out = []
+    for tool in tools or []:
+        if not tool.get("name"):
+            continue
+        out.append({"type": "function", "function": {
+            "name": tool["name"],
+            "description": tool.get("description") or "",
+            "parameters": tool.get("input_schema") or {"type": "object", "properties": {}},
+        }})
+    return out
+
+
+def anthropic_blocks(message, usage=None):
+    """Chat message -> Anthropic content blocks plus usage."""
+    blocks = []
+    if message.get("content"):
+        blocks.append({"type": "text", "text": message["content"]})
+    for call in message.get("tool_calls") or []:
+        fn = call.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except ValueError:
+            args = {"raw": fn.get("arguments")}
+        blocks.append({"type": "tool_use", "id": call.get("id") or "toolu_gateway",
+                       "name": fn.get("name"), "input": args})
+    if not blocks:
+        blocks.append({"type": "text", "text": ""})
+    tokens = usage or {}
+    return blocks, {"input_tokens": int(tokens.get("prompt_tokens") or 0),
+                    "output_tokens": int(tokens.get("completion_tokens") or 0)}
+
+
+def stop_reason_for(blocks):
+    return "tool_use" if any(b.get("type") == "tool_use" for b in blocks) else "end_turn"
 
 
 def build_prompt(messages):
@@ -321,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, {"type": "error",
                           "error": {"type": "invalid_request_error", "message": message}})
 
-    def _send_anthropic_stream(self, model, text, usage):
+    def _send_anthropic_stream(self, model, blocks, usage):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -337,43 +508,203 @@ class Handler(BaseHTTPRequestHandler):
             "model": model, "content": [], "stop_reason": None,
             "stop_sequence": None,
             "usage": {"input_tokens": usage["input_tokens"], "output_tokens": 0}}})
-        event("content_block_start", {"type": "content_block_start", "index": 0,
-                                      "content_block": {"type": "text", "text": ""}})
-        event("content_block_delta", {"type": "content_block_delta", "index": 0,
-                                      "delta": {"type": "text_delta", "text": text}})
-        event("content_block_stop", {"type": "content_block_stop", "index": 0})
+
+        for index, block in enumerate(blocks):
+            if block.get("type") == "tool_use":
+                event("content_block_start", {
+                    "type": "content_block_start", "index": index,
+                    "content_block": {"type": "tool_use", "id": block["id"],
+                                      "name": block["name"], "input": {}}})
+                event("content_block_delta", {
+                    "type": "content_block_delta", "index": index,
+                    "delta": {"type": "input_json_delta",
+                              "partial_json": json.dumps(block.get("input") or {})}})
+            else:
+                event("content_block_start", {
+                    "type": "content_block_start", "index": index,
+                    "content_block": {"type": "text", "text": ""}})
+                event("content_block_delta", {
+                    "type": "content_block_delta", "index": index,
+                    "delta": {"type": "text_delta", "text": block.get("text", "")}})
+            event("content_block_stop", {"type": "content_block_stop", "index": index})
+
         event("message_delta", {"type": "message_delta",
-                                "delta": {"stop_reason": "end_turn",
+                                "delta": {"stop_reason": stop_reason_for(blocks),
                                           "stop_sequence": None},
                                 "usage": {"output_tokens": usage["output_tokens"]}})
         event("message_stop", {"type": "message_stop"})
 
     def _anthropic(self, body):
-        """Serve POST /v1/messages in the Anthropic shape."""
-        prompt = build_prompt(anthropic_messages(body)).strip()
-        if not prompt:
-            return self._anthropic_error(400, "messages required")
-        text = run_model(resolve_model(body.get("model")), prompt)
+        """Serve POST /v1/messages in the Anthropic shape.
+
+        Tool-carrying requests go to the tool-capable upstream when a key is
+        configured, so Claude Code can actually run tools; everything else is
+        answered by the local free-model chain.
+        """
         model = body.get("model") or PUBLIC_MODEL
-        usage = {"input_tokens": estimate_tokens(prompt),
-                 "output_tokens": estimate_tokens(text)}
+        blocks = None
+        usage = None
+        tools = anthropic_tools(body.get("tools"))
+        if tools:
+            choice = body.get("tool_choice")
+            choice = choice.get("type") if isinstance(choice, dict) else "auto"
+            chat = openrouter_chat({
+                "model": DEFAULT_TOOL_MODEL,
+                "messages": anthropic_chat_messages(body),
+                "tools": tools,
+                "tool_choice": choice or "auto",
+            })
+            if chat:
+                message = (chat.get("choices") or [{}])[0].get("message") or {}
+                blocks, usage = anthropic_blocks(message, chat.get("usage"))
+                sys.stderr.write(
+                    f"{time.strftime('%H:%M:%S')} anthropic tools -> {DEFAULT_TOOL_MODEL}\n")
+        if blocks is None:
+            prompt = build_prompt(anthropic_messages(body)).strip()
+            if not prompt:
+                return self._anthropic_error(400, "messages required")
+            text = run_model(resolve_model(body.get("model")), prompt)
+            blocks = [{"type": "text", "text": text}]
+            usage = {"input_tokens": estimate_tokens(prompt),
+                     "output_tokens": estimate_tokens(text)}
         if body.get("stream"):
-            return self._send_anthropic_stream(model, text, usage)
+            return self._send_anthropic_stream(model, blocks, usage)
         self._send(200, {
             "id": "msg_gateway",
             "type": "message",
             "role": "assistant",
             "model": model,
-            "content": [{"type": "text", "text": text}],
-            "stop_reason": "end_turn",
+            "content": blocks,
+            "stop_reason": stop_reason_for(blocks),
             "stop_sequence": None,
             "usage": usage,
         })
 
+    def _responses_payload(self, model, items, text, usage):
+        tokens = usage or {}
+        prompt_tokens = int(tokens.get("prompt_tokens") or 0)
+        completion_tokens = int(tokens.get("completion_tokens") or 0)
+        return {
+            "id": "resp_gateway",
+            "object": "response",
+            "created_at": int(time.time()),
+            "status": "completed",
+            "model": model,
+            "output": items,
+            "output_text": text,
+            "usage": {"input_tokens": prompt_tokens,
+                      "output_tokens": completion_tokens,
+                      "total_tokens": prompt_tokens + completion_tokens},
+        }
+
+    def _send_responses_stream(self, payload):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        sequence = [0]
+
+        def emit(name, data):
+            data["type"] = name
+            data["sequence_number"] = sequence[0]
+            sequence[0] += 1
+            self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+
+        created = dict(payload, status="in_progress", output=[])
+        emit("response.created", {"response": created})
+        emit("response.in_progress", {"response": created})
+
+        for index, item in enumerate(payload["output"]):
+            emit("response.output_item.added", {"output_index": index, "item": item})
+            if item["type"] == "message":
+                part = item["content"][0]
+                emit("response.content_part.added", {
+                    "item_id": item["id"], "output_index": index, "content_index": 0,
+                    "part": {"type": "output_text", "text": "", "annotations": []}})
+                emit("response.output_text.delta", {
+                    "item_id": item["id"], "output_index": index, "content_index": 0,
+                    "delta": part["text"]})
+                emit("response.output_text.done", {
+                    "item_id": item["id"], "output_index": index, "content_index": 0,
+                    "text": part["text"]})
+                emit("response.content_part.done", {
+                    "item_id": item["id"], "output_index": index, "content_index": 0,
+                    "part": part})
+            else:
+                emit("response.function_call_arguments.delta", {
+                    "item_id": item["id"], "output_index": index,
+                    "delta": item["arguments"]})
+                emit("response.function_call_arguments.done", {
+                    "item_id": item["id"], "output_index": index,
+                    "arguments": item["arguments"]})
+            emit("response.output_item.done", {"output_index": index, "item": item})
+
+        emit("response.completed", {"response": payload})
+
+    def _responses(self, body):
+        """Serve POST /v1/responses (OpenAI Responses API), used by Codex."""
+        model = body.get("model") or PUBLIC_MODEL
+        messages = responses_messages(body)
+        if not messages:
+            return self._send(400, {"error": {"message": "input required"}})
+
+        message = None
+        usage = None
+        tools = responses_tools(body.get("tools"))
+        if tools:
+            chat = openrouter_chat({
+                "model": DEFAULT_TOOL_MODEL,
+                "messages": messages,
+                "tools": tools,
+                "tool_choice": body.get("tool_choice") or "auto",
+            })
+            if chat:
+                message = (chat.get("choices") or [{}])[0].get("message") or {}
+                usage = chat.get("usage")
+                sys.stderr.write(
+                    f"{time.strftime('%H:%M:%S')} responses tools -> {DEFAULT_TOOL_MODEL}\n")
+
+        if message is None:
+            prompt = build_prompt(messages).strip()
+            if not prompt:
+                return self._send(400, {"error": {"message": "input required"}})
+            text = run_model(resolve_model(body.get("model")), prompt)
+            message = {"content": text}
+            usage = {"prompt_tokens": estimate_tokens(prompt),
+                     "completion_tokens": estimate_tokens(text)}
+
+        text = message.get("content") or ""
+        items = []
+        if text:
+            items.append({"type": "message", "id": "msg_gateway",
+                          "role": "assistant", "status": "completed",
+                          "content": [{"type": "output_text", "text": text,
+                                       "annotations": []}]})
+        for index, call in enumerate(message.get("tool_calls") or []):
+            fn = call.get("function") or {}
+            items.append({"type": "function_call", "id": f"fc_gateway_{index}",
+                          "call_id": call.get("id") or f"call_gateway_{index}",
+                          "name": fn.get("name"),
+                          "arguments": fn.get("arguments") or "{}",
+                          "status": "completed"})
+        if not items:
+            items.append({"type": "message", "id": "msg_gateway",
+                          "role": "assistant", "status": "completed",
+                          "content": [{"type": "output_text", "text": "",
+                                       "annotations": []}]})
+
+        payload = self._responses_payload(model, items, text, usage)
+        if body.get("stream"):
+            return self._send_responses_stream(payload)
+        self._send(200, payload)
+
     def do_POST(self):
         path = self.path.split("?", 1)[0].rstrip("/")
         if path not in ("/v1/chat/completions", "/v1/messages",
-                        "/v1/messages/count_tokens"):
+                        "/v1/messages/count_tokens", "/v1/responses"):
             return self._send(404, {"error": {"message": "not found"}})
         key = self.server.api_key
         if key and self._presented_key() != key:
@@ -383,6 +714,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if path == "/v1/messages":
                 return self._anthropic(body)
+            if path == "/v1/responses":
+                return self._responses(body)
             if path == "/v1/messages/count_tokens":
                 prompt = build_prompt(anthropic_messages(body)).strip()
                 return self._send(200, {"input_tokens": estimate_tokens(prompt)})

@@ -18,6 +18,8 @@ services:
       GATEWAY_PORT: "8765"
       GATEWAY_MODEL: ${GATEWAY_MODEL:-}
       OPENCODE_PORT: "49380"
+      # Optional: enables native tool calling for Claude Code / Codex.
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     volumes:
       - opencode-data:/home/app/.local/share/opencode
     logging:

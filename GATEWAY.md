@@ -10,6 +10,7 @@ internals and limits.
 | `GET` | `/health` | no | Liveness + model count |
 | `GET` | `/v1/models` | yes | Model list (one entry) |
 | `POST` | `/v1/chat/completions` | yes | Chat completion (OpenAI) |
+| `POST` | `/v1/responses` | yes | Responses API (OpenAI, Codex) |
 | `POST` | `/v1/messages` | yes | Messages (Anthropic) |
 | `POST` | `/v1/messages/count_tokens` | yes | Token estimate (Anthropic) |
 | `GET` | `/favicon.ico` | no | Empty `204` |
@@ -19,11 +20,18 @@ Everything else returns `404`.
 Both auth styles are accepted: `Authorization: Bearer <key>` for OpenAI clients
 and `x-api-key: <key>` for Anthropic clients.
 
-The Anthropic routes are a translation layer, not a second backend: the
-`system` field and content blocks are flattened into the same prompt, then the
-reply is re-shaped into `message` / `text` blocks. `tools` and `thinking` are
-ignored, so tool calls never reach the caller — use these routes for chat, not
-for agent loops.
+The Anthropic and Responses routes are translation layers over the same
+backend. `system`/`instructions` and content blocks are flattened into one
+prompt, then the reply is re-shaped into the client's format, including SSE
+event sequences for streaming.
+
+**Tool calling.** When a request carries `tools` and `OPENROUTER_API_KEY` is
+set, the gateway converts the tool schemas to chat-completions format, calls a
+tool-capable upstream, and converts `tool_calls` back into Anthropic `tool_use`
+blocks or Responses `function_call` items. Subsequent turns carrying
+`tool_result` / `function_call_output` are converted back to `tool` messages, so
+multi-step agent loops work. Without a key, tools are ignored and the request is
+answered as plain text.
 
 ## Request handling
 

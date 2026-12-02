@@ -129,7 +129,8 @@ docker save opencode-gateway:local | gzip -1 > gateway.tar.gz   # 171 MB
 gunzip -c gateway.tar.gz | docker load
 docker run -d --name opencode-gateway --init --restart unless-stopped \
   -p 127.0.0.1:8765:8765 -e GATEWAY_API_KEY=local-secret \
-  -e GATEWAY_HOST=0.0.0.0 opencode-gateway:local
+  -e GATEWAY_HOST=0.0.0.0 -e OPENROUTER_API_KEY="$OPENROUTER_API_KEY" \
+  opencode-gateway:local
 ```
 
 Full details, including arm64 notes: [SETUP.md](SETUP.md).
@@ -144,6 +145,7 @@ All endpoints except `/health` require
 | `GET` | `/health` | Liveness + active model |
 | `GET` | `/v1/models` | Model list (OpenAI shape) |
 | `POST` | `/v1/chat/completions` | Chat completion (OpenAI) |
+| `POST` | `/v1/responses` | Responses API (OpenAI, Codex) |
 | `POST` | `/v1/messages` | Messages (Anthropic) |
 | `POST` | `/v1/messages/count_tokens` | Token estimate (Anthropic) |
 
@@ -237,11 +239,44 @@ file at the gateway and pass it explicitly:
 claude --settings ./gateway-settings.json -p "Explain this error: ECONNREFUSED"
 ```
 
-> **Tool use is not forwarded.** The upstream model is driven as a plain text
-> completion, so `tools` in the request are ignored. Claude Code works as a
-> question-and-answer client through this gateway, but its file, shell and edit
-> tools will not fire. For agentic runs, point Claude Code at a provider that
-> supports native tool calls.
+> **Tool calling** is available when `OPENROUTER_API_KEY` is set (see
+> [Configuration](#configuration)). The gateway translates Anthropic `tool_use`
+> and OpenAI `function_call` items to a tool-capable upstream and back, so
+> Claude Code and Codex can run commands and edit files. Without a key, the
+> `tools` array is ignored and the request is answered as plain text.
+
+### Codex CLI
+
+Codex requires the Responses API (`wire_api = "responses"`); older `chat` mode
+is no longer accepted by recent releases.
+
+```toml
+# ~/.codex/config.toml
+model = "default"
+model_provider = "gateway"
+
+[model_providers.gateway]
+name = "Local Gateway"
+base_url = "http://127.0.0.1:8765/v1"
+wire_api = "responses"
+env_key = "GATEWAY_API_KEY"
+```
+
+```bash
+GATEWAY_API_KEY=local-secret codex exec "list the files in this directory"
+```
+
+### Client compatibility
+
+| Client | Endpoint used | Status |
+|---|---|---|
+| OpenAI Python/JS SDK | `/v1/chat/completions` | ✅ |
+| Any OpenAI-compatible app | `/v1/chat/completions` | ✅ |
+| Anthropic SDK | `/v1/messages` | ✅ |
+| Claude Code | `/v1/messages` | ✅ chat + tools |
+| Codex CLI ≥ 0.146 | `/v1/responses` | ✅ chat + tools |
+| LangChain / LlamaIndex | OpenAI or Anthropic base URL | ✅ |
+| Gemini-native clients | `generateContent` | ❌ not an OpenAI/Anthropic shape |
 
 ### Streaming
 
@@ -295,6 +330,7 @@ GATEWAY_MODEL='provider/model-id' docker compose up -d --force-recreate
 | `GATEWAY_PORT` | `8765` | Host port |
 | `GATEWAY_HOST` | `127.0.0.1` | Bind address; `0.0.0.0` for LAN/containers |
 | `GATEWAY_MODEL` | built-in free model | Upstream model the gateway serves; set it when the default rotates |
+| `OPENROUTER_API_KEY` | empty | Enables tool calling for Claude Code / Codex; free models only |
 | `OPENCODE_PORT` | `49380` | Private OpenCode service port (container only) |
 
 Behaviour changes take effect as follows:
