@@ -26,12 +26,13 @@ prompt, then the reply is re-shaped into the client's format, including SSE
 event sequences for streaming.
 
 **Tool calling.** When a request carries `tools` and `OPENROUTER_API_KEY` is
-set, the gateway converts the tool schemas to chat-completions format, calls a
-tool-capable upstream, and converts `tool_calls` back into Anthropic `tool_use`
-blocks or Responses `function_call` items. Subsequent turns carrying
-`tool_result` / `function_call_output` are converted back to `tool` messages, so
-multi-step agent loops work. Without a key, tools are ignored and the request is
-answered as plain text.
+set, the gateway converts the tool schemas to chat-completions format, calls the
+tool-capable upstream named by `GATEWAY_TOOL_MODEL` (a free model by default),
+and converts `tool_calls` back into Anthropic `tool_use` blocks or Responses
+`function_call` items. Subsequent turns carrying `tool_result` /
+`function_call_output` are converted back to `tool` messages, so multi-step
+agent loops work. Without a key, tools are ignored and the request is answered
+as plain text.
 
 ## Request handling
 

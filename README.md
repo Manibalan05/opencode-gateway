@@ -242,8 +242,9 @@ claude --settings ./gateway-settings.json -p "Explain this error: ECONNREFUSED"
 > **Tool calling** is available when `OPENROUTER_API_KEY` is set (see
 > [Configuration](#configuration)). The gateway translates Anthropic `tool_use`
 > and OpenAI `function_call` items to a tool-capable upstream and back, so
-> Claude Code and Codex can run commands and edit files. Without a key, the
-> `tools` array is ignored and the request is answered as plain text.
+> Claude Code and Codex can run commands and edit files. That upstream defaults
+> to a free model and can be changed with `GATEWAY_TOOL_MODEL`; without a key,
+> the `tools` array is ignored and the request is answered as plain text.
 
 ### Codex CLI
 
@@ -331,6 +332,7 @@ GATEWAY_MODEL='provider/model-id' docker compose up -d --force-recreate
 | `GATEWAY_HOST` | `127.0.0.1` | Bind address; `0.0.0.0` for LAN/containers |
 | `GATEWAY_MODEL` | built-in free model | Upstream model the gateway serves; set it when the default rotates |
 | `OPENROUTER_API_KEY` | empty | Enables tool calling for Claude Code / Codex; free models only. Put it in `.env` so recreated containers keep it |
+| `GATEWAY_TOOL_MODEL` | free tool-capable model | Upstream used when a request carries `tools`; set a paid model for better tool quality |
 | `OPENCODE_PORT` | `49380` | Private OpenCode service port (container only) |
 
 Behaviour changes take effect as follows:

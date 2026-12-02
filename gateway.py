@@ -56,7 +56,10 @@ TOOL_MODEL_MAP = {
     "default": "nvidia/nemotron-3.5-super-vl:free",
     "nemotron": "nvidia/nemotron-3.5-super-vl:free",
 }
-DEFAULT_TOOL_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+# Free model that handles tool calls. Override with GATEWAY_TOOL_MODEL to use a
+# paid model (for example deepseek/deepseek-v4.1-flash) when the free roster has
+# no tool-capable option you like.
+TOOL_MODEL = os.environ.get("GATEWAY_TOOL_MODEL") or "nvidia/nemotron-3.5-super-vl:free"
 OPENROUTER_KEY_FILE = Path(HOME) / ".config/opencode/.secrets/openrouter_api_key"
 
 
@@ -425,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         up = dict(body)
         up["model"] = TOOL_MODEL_MAP.get(requested) or (
-            requested if requested and ":" in requested else DEFAULT_TOOL_MODEL)
+            requested if requested and ":" in requested else TOOL_MODEL)
         try:
             conn = http.client.HTTPSConnection("openrouter.ai", timeout=180)
             conn.request(
@@ -561,16 +564,17 @@ class Handler(BaseHTTPRequestHandler):
             choice = body.get("tool_choice")
             choice = choice.get("type") if isinstance(choice, dict) else "auto"
             chat = openrouter_chat({
-                "model": DEFAULT_TOOL_MODEL,
+                "model": TOOL_MODEL,
                 "messages": anthropic_chat_messages(body),
                 "tools": tools,
                 "tool_choice": choice or "auto",
+                "max_tokens": min(int(body.get("max_tokens") or 4096), 8192),
             })
             if chat:
                 message = (chat.get("choices") or [{}])[0].get("message") or {}
                 blocks, usage = anthropic_blocks(message, chat.get("usage"))
                 sys.stderr.write(
-                    f"{time.strftime('%H:%M:%S')} anthropic tools -> {DEFAULT_TOOL_MODEL}\n")
+                    f"{time.strftime('%H:%M:%S')} anthropic tools -> {TOOL_MODEL}\n")
         if blocks is None:
             messages = anthropic_messages(body)
             prompt = fit_prompt(messages, build_prompt(messages).strip())
@@ -669,16 +673,17 @@ class Handler(BaseHTTPRequestHandler):
         tools = responses_tools(body.get("tools"))
         if tools:
             chat = openrouter_chat({
-                "model": DEFAULT_TOOL_MODEL,
+                "model": TOOL_MODEL,
                 "messages": messages,
                 "tools": tools,
                 "tool_choice": body.get("tool_choice") or "auto",
+                "max_tokens": min(int(body.get("max_tokens") or 4096), 8192),
             })
             if chat:
                 message = (chat.get("choices") or [{}])[0].get("message") or {}
                 usage = chat.get("usage")
                 sys.stderr.write(
-                    f"{time.strftime('%H:%M:%S')} responses tools -> {DEFAULT_TOOL_MODEL}\n")
+                    f"{time.strftime('%H:%M:%S')} responses tools -> {TOOL_MODEL}\n")
 
         if message is None:
             prompt = fit_prompt(messages, build_prompt(messages).strip())
