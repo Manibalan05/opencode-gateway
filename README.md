@@ -333,6 +333,7 @@ GATEWAY_MODEL='provider/model-id' docker compose up -d --force-recreate
 | `GATEWAY_MODEL` | built-in free model | Upstream model the gateway serves; set it when the default rotates |
 | `OPENROUTER_API_KEY` | empty | Enables tool calling for Claude Code / Codex; free models only. Put it in `.env` so recreated containers keep it |
 | `GATEWAY_TOOL_MODEL` | free tool-capable model | Upstream used when a request carries `tools`; set a paid model for better tool quality |
+| `GATEWAY_TOOLS` | `on` | `off` ignores tool definitions and serves every request from the selected model (chat only) |
 | `OPENCODE_PORT` | `49380` | Private OpenCode service port (container only) |
 
 Behaviour changes take effect as follows:

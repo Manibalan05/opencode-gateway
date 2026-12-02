@@ -32,7 +32,8 @@ and converts `tool_calls` back into Anthropic `tool_use` blocks or Responses
 `function_call` items. Subsequent turns carrying `tool_result` /
 `function_call_output` are converted back to `tool` messages, so multi-step
 agent loops work. Without a key, tools are ignored and the request is answered
-as plain text.
+as plain text. `GATEWAY_TOOLS=off` ignores tools even when a key is present,
+which is how a model without tool support is served for every request.
 
 ## Request handling
 

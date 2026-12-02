@@ -21,6 +21,7 @@ services:
       # Optional: enables native tool calling for Claude Code / Codex.
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       GATEWAY_TOOL_MODEL: ${GATEWAY_TOOL_MODEL:-}
+      GATEWAY_TOOLS: ${GATEWAY_TOOLS:-}
     volumes:
       - opencode-data:/home/app/.local/share/opencode
     logging:

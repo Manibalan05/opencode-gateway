@@ -60,6 +60,11 @@ TOOL_MODEL_MAP = {
 # paid model (for example deepseek/deepseek-v4.1-flash) when the free roster has
 # no tool-capable option you like.
 TOOL_MODEL = os.environ.get("GATEWAY_TOOL_MODEL") or "nvidia/nemotron-3.5-super-vl:free"
+# Set GATEWAY_TOOLS=off to ignore tool definitions and serve every request from
+# the local free-model chain. Useful when a specific model is required and it
+# has no tool-calling support.
+TOOLS_ENABLED = os.environ.get("GATEWAY_TOOLS", "on").lower() not in (
+    "0", "off", "false", "no")
 OPENROUTER_KEY_FILE = Path(HOME) / ".config/opencode/.secrets/openrouter_api_key"
 
 
@@ -559,7 +564,7 @@ class Handler(BaseHTTPRequestHandler):
         model = body.get("model") or PUBLIC_MODEL
         blocks = None
         usage = None
-        tools = anthropic_tools(body.get("tools"))
+        tools = anthropic_tools(body.get("tools")) if TOOLS_ENABLED else []
         if tools:
             choice = body.get("tool_choice")
             choice = choice.get("type") if isinstance(choice, dict) else "auto"
@@ -577,10 +582,19 @@ class Handler(BaseHTTPRequestHandler):
                     f"{time.strftime('%H:%M:%S')} anthropic tools -> {TOOL_MODEL}\n")
         if blocks is None:
             messages = anthropic_messages(body)
+            if body.get("tools") and not TOOLS_ENABLED:
+                messages.insert(0, {
+                    "role": "system",
+                    "content": "No tools are available in this environment. "
+                               "Do not claim to run commands or edit files; "
+                               "answer in plain text."})
             prompt = fit_prompt(messages, build_prompt(messages).strip())
             if not prompt:
                 return self._anthropic_error(400, "messages required")
             text = run_model(resolve_model(body.get("model")), prompt)
+            sys.stderr.write(
+                f"{time.strftime('%H:%M:%S')} anthropic {body.get('model')} -> "
+                f"{resolve_model(body.get('model'))}\n")
             blocks = [{"type": "text", "text": text}]
             usage = {"input_tokens": estimate_tokens(prompt),
                      "output_tokens": estimate_tokens(text)}
@@ -670,7 +684,7 @@ class Handler(BaseHTTPRequestHandler):
 
         message = None
         usage = None
-        tools = responses_tools(body.get("tools"))
+        tools = responses_tools(body.get("tools")) if TOOLS_ENABLED else []
         if tools:
             chat = openrouter_chat({
                 "model": TOOL_MODEL,
@@ -686,10 +700,19 @@ class Handler(BaseHTTPRequestHandler):
                     f"{time.strftime('%H:%M:%S')} responses tools -> {TOOL_MODEL}\n")
 
         if message is None:
+            if body.get("tools") and not TOOLS_ENABLED:
+                messages.insert(0, {
+                    "role": "system",
+                    "content": "No tools are available in this environment. "
+                               "Do not claim to run commands or edit files; "
+                               "answer in plain text."})
             prompt = fit_prompt(messages, build_prompt(messages).strip())
             if not prompt:
                 return self._send(400, {"error": {"message": "input required"}})
             text = run_model(resolve_model(body.get("model")), prompt)
+            sys.stderr.write(
+                f"{time.strftime('%H:%M:%S')} responses {body.get('model')} -> "
+                f"{resolve_model(body.get('model'))}\n")
             message = {"content": text}
             usage = {"prompt_tokens": estimate_tokens(prompt),
                      "completion_tokens": estimate_tokens(text)}
@@ -738,7 +761,7 @@ class Handler(BaseHTTPRequestHandler):
                 prompt = build_prompt(anthropic_messages(body)).strip()
                 return self._send(200, {"input_tokens": estimate_tokens(prompt)})
             requested = body.get("model")
-            if body.get("tools"):
+            if body.get("tools") and TOOLS_ENABLED:
                 if self._proxy_tools(body, requested):
                     return
                 sys.stderr.write("tool passthrough failed; falling back to local model\n")
