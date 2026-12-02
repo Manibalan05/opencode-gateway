@@ -6,6 +6,7 @@ import os
 from gateway import (
     DEFAULT_MODEL,
     FREE_MODELS,
+    MAX_PROMPT,
     MODEL_MAP,
     OPENCODE,
     PUBLIC_MODEL,
@@ -14,6 +15,7 @@ from gateway import (
     anthropic_messages,
     anthropic_tools,
     build_prompt,
+    fit_prompt,
     resolve_model,
     responses_messages,
     responses_tools,
@@ -90,6 +92,10 @@ assert build_prompt([
     {"role": "system", "content": "be brief"},
     {"role": "user", "content": "hi"},
 ]) == "System: be brief\n\nUser: hi"
+assert fit_prompt([{"role": "user", "content": "hi"}], "hi") == "hi"
+long_prompt = "x" * (MAX_PROMPT + 500)
+trimmed = fit_prompt([{"role": "user", "content": long_prompt}], long_prompt)
+assert len(trimmed) == MAX_PROMPT
 assert len(FREE_MODELS) >= 5
 assert DEFAULT_MODEL in FREE_MODELS or os.environ.get("GATEWAY_MODEL")
 assert all(m in MODEL_MAP for m in FREE_MODELS)

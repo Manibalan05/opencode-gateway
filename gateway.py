@@ -287,6 +287,18 @@ def stop_reason_for(blocks):
     return "tool_use" if any(b.get("type") == "tool_use" for b in blocks) else "end_turn"
 
 
+def fit_prompt(messages, prompt):
+    """Keep the prompt inside one argv string (MAX_ARG_STRLEN ~128 KiB).
+
+    The warm OpenCode service is called with the prompt as a single `--data`
+    argument, so anything larger than MAX_PROMPT would fail with E2BIG before
+    reaching the model.
+    """
+    if len(prompt) <= MAX_PROMPT:
+        return prompt
+    return last_user(messages)[:MAX_PROMPT] or prompt[:MAX_PROMPT]
+
+
 def build_prompt(messages):
     parts = []
     for m in messages:
@@ -560,7 +572,8 @@ class Handler(BaseHTTPRequestHandler):
                 sys.stderr.write(
                     f"{time.strftime('%H:%M:%S')} anthropic tools -> {DEFAULT_TOOL_MODEL}\n")
         if blocks is None:
-            prompt = build_prompt(anthropic_messages(body)).strip()
+            messages = anthropic_messages(body)
+            prompt = fit_prompt(messages, build_prompt(messages).strip())
             if not prompt:
                 return self._anthropic_error(400, "messages required")
             text = run_model(resolve_model(body.get("model")), prompt)
@@ -668,7 +681,7 @@ class Handler(BaseHTTPRequestHandler):
                     f"{time.strftime('%H:%M:%S')} responses tools -> {DEFAULT_TOOL_MODEL}\n")
 
         if message is None:
-            prompt = build_prompt(messages).strip()
+            prompt = fit_prompt(messages, build_prompt(messages).strip())
             if not prompt:
                 return self._send(400, {"error": {"message": "input required"}})
             text = run_model(resolve_model(body.get("model")), prompt)
@@ -725,12 +738,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 sys.stderr.write("tool passthrough failed; falling back to local model\n")
             messages = body.get("messages") or []
-            prompt = build_prompt(messages).strip()
+            prompt = fit_prompt(messages, build_prompt(messages).strip())
             if not prompt:
                 return self._send(400, {"error": {"message": "messages required"}})
-            # Keep the CLI argv below Linux's argument limit.
-            if len(prompt) > MAX_PROMPT:
-                prompt = last_user(messages)[:MAX_PROMPT] or prompt[:MAX_PROMPT]
 
             model = resolve_model(requested)
             served = requested or PUBLIC_MODEL
