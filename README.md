@@ -330,7 +330,7 @@ GATEWAY_MODEL='provider/model-id' docker compose up -d --force-recreate
 | `GATEWAY_PORT` | `8765` | Host port |
 | `GATEWAY_HOST` | `127.0.0.1` | Bind address; `0.0.0.0` for LAN/containers |
 | `GATEWAY_MODEL` | built-in free model | Upstream model the gateway serves; set it when the default rotates |
-| `OPENROUTER_API_KEY` | empty | Enables tool calling for Claude Code / Codex; free models only |
+| `OPENROUTER_API_KEY` | empty | Enables tool calling for Claude Code / Codex; free models only. Put it in `.env` so recreated containers keep it |
 | `OPENCODE_PORT` | `49380` | Private OpenCode service port (container only) |
 
 Behaviour changes take effect as follows:

@@ -105,7 +105,7 @@ Same address and key. Do **not** run this while the container is up — both use
 | Different host port | edit `ports:` in `docker-compose.yml` to `"127.0.0.1:9000:8765"`, then `docker compose up -d` |
 | LAN / remote access | change the bind to `"0.0.0.0:8765:8765"` in `docker-compose.yml` and open the firewall |
 | Different default model | set `GATEWAY_MODEL` (see below), then `docker compose up -d --force-recreate` |
-| Enable tool calling | `OPENROUTER_API_KEY='sk-or-...' docker compose up -d --force-recreate` (free models only) |
+| Enable tool calling | add `OPENROUTER_API_KEY=sk-or-...` to `.env`, then `docker compose up -d --force-recreate` (free models only) |
 | Stop | `docker compose down` (keeps state) |
 | Wipe container state | `docker compose down -v` |
 
