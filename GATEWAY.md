@@ -9,16 +9,27 @@ internals and limits.
 |---|---|---|---|
 | `GET` | `/health` | no | Liveness + model count |
 | `GET` | `/v1/models` | yes | Model list (one entry) |
-| `POST` | `/v1/chat/completions` | yes | Chat completion |
+| `POST` | `/v1/chat/completions` | yes | Chat completion (OpenAI) |
+| `POST` | `/v1/messages` | yes | Messages (Anthropic) |
+| `POST` | `/v1/messages/count_tokens` | yes | Token estimate (Anthropic) |
 | `GET` | `/favicon.ico` | no | Empty `204` |
 
 Everything else returns `404`.
 
+Both auth styles are accepted: `Authorization: Bearer <key>` for OpenAI clients
+and `x-api-key: <key>` for Anthropic clients.
+
+The Anthropic routes are a translation layer, not a second backend: the
+`system` field and content blocks are flattened into the same prompt, then the
+reply is re-shaped into `message` / `text` blocks. `tools` and `thinking` are
+ignored, so tool calls never reach the caller — use these routes for chat, not
+for agent loops.
+
 ## Request handling
 
-1. **Auth.** `Authorization` must equal `Bearer <GATEWAY_API_KEY>`. An empty
-   configured key disables the check. Failures return `401` before the body is
-   read.
+1. **Auth.** `Authorization` must equal `Bearer <GATEWAY_API_KEY>`, or
+   `x-api-key` must equal the key. An empty configured key disables the check.
+   Failures return `401` before the body is read.
 2. **Model.** The `model` field is optional. A missing or unknown id resolves to
    the configured default, so a client configured with any model string still
    works.

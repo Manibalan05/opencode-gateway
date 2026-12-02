@@ -23,23 +23,22 @@ OPENCODE_DIR = Path(HOME) / ".opencode" / "bin"
 _OPENCODE_EXE = "opencode.exe" if os.name == "nt" else "opencode"
 OPENCODE = shutil.which("opencode") or str(OPENCODE_DIR / _OPENCODE_EXE)
 # Only models that the OpenCode catalog lists AND that actually serve a reply.
-# Verified 2026-12-01. Removed: crouton-alpha-free, glm-5.3-flash-free,
-# pulse-alpha-free (dropped from the catalog). Listed but unavailable upstream,
-# so deliberately not included: deepseek-v4-flash-free, nemotron-3-ultra-free,
+# Verified 2026-12-02. Order is fastest-first and is used as the fallback chain
+# when the configured default has been retired. Unavailable entries observed:
+# beam-free (removed), deepseek-v4-flash-free, nemotron-3-ultra-free,
 # tidepool-alpha-free, muse-spark-1.2/1.3-contributor-free.
 FREE_MODELS = [
-    "opencode/beam-free",
-    "opencode/big-pickle",
     "opencode/deepseek-v4.1-flash-free",
-    "opencode/flint-40b-free",
     "opencode/hy4-flash-free",
+    "opencode/big-pickle",
     "opencode/iceman-free",
-    "opencode/mimo-v2.6-flash-free",
     "opencode/nemotron-3.5-lightning-free",
-    "opencode/nemotron-3.5-super-vl-free",
+    "opencode/flint-40b-free",
+    "opencode/mimo-v2.6-flash-free",
     "opencode/seaglass-alpha-free",
+    "opencode/nemotron-3.5-super-vl-free",
 ]
-DEFAULT_MODEL = os.environ.get("GATEWAY_MODEL") or "opencode/beam-free"
+DEFAULT_MODEL = os.environ.get("GATEWAY_MODEL") or FREE_MODELS[0]
 PUBLIC_MODEL = "default"
 MODEL_MAP = {PUBLIC_MODEL: DEFAULT_MODEL}
 for _model in FREE_MODELS:
@@ -79,6 +78,42 @@ def resolve_model(requested):
     the configured default rather than failing the request.
     """
     return MODEL_MAP.get(requested) or DEFAULT_MODEL
+
+
+def estimate_tokens(text):
+    """Rough token count, good enough for the usage fields."""
+    return max(1, len(text) // 4)
+
+
+def anthropic_messages(body):
+    """Convert an Anthropic Messages body into OpenAI-style messages.
+
+    Anthropic puts the system prompt at the top level and allows content
+    blocks; this normalises both into the shape build_prompt expects.
+    """
+    messages = []
+    system = body.get("system")
+    if isinstance(system, str):
+        system = system.strip()
+    elif isinstance(system, list):
+        system = "".join(
+            b.get("text", "") for b in system
+            if isinstance(b, dict) and b.get("type", "text") == "text"
+        ).strip()
+    else:
+        system = ""
+    if system:
+        messages.append({"role": "system", "content": system})
+
+    for m in body.get("messages") or []:
+        content = m.get("content", "")
+        if isinstance(content, list):
+            content = "".join(
+                b.get("text", "") for b in content
+                if isinstance(b, dict) and b.get("type", "text") == "text"
+            )
+        messages.append({"role": m.get("role", "user"), "content": content})
+    return messages
 
 
 def build_prompt(messages):
@@ -131,12 +166,8 @@ def _opencode_api(args, payload=None, timeout=TIMEOUT):
         raise RuntimeError(f"unexpected opencode api output: {out[-500:]}")
 
 
-def run_model(model, prompt, timeout=TIMEOUT):
-    """Generate one reply using the already-running OpenCode service.
-
-    A fresh session is created per request and deleted afterwards, so the
-    gateway stays stateless and concurrent requests cannot share context.
-    """
+def _generate(model, prompt, timeout):
+    """One generation against a specific upstream model."""
     provider, model_id = model.split("/", 1)
     created = _opencode_api(
         ["post", "/api/session"],
@@ -161,6 +192,43 @@ def run_model(model, prompt, timeout=TIMEOUT):
             _opencode_api(["delete", f"/api/session/{session_id}"], None, timeout=10)
         except Exception:  # noqa: BLE001 - cleanup must not mask the reply
             pass
+
+
+_active_model = None
+
+
+def run_model(model, prompt, timeout=TIMEOUT):
+    """Generate a reply, falling back when a free model has been retired.
+
+    A fresh session is created per request and deleted afterwards, so the
+    gateway stays stateless and concurrent requests cannot share context.
+
+    The upstream roster rotates without notice, so the configured model is
+    tried first, then the model that worked last time, then the rest of the
+    known free list. A winner is remembered for subsequent requests.
+    """
+    global _active_model
+    candidates = []
+    for candidate in (model, _active_model, *FREE_MODELS):
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+
+    last_error = None
+    for index, candidate in enumerate(candidates[:3]):
+        try:
+            text = _generate(candidate, prompt, timeout)
+        except subprocess.TimeoutExpired:
+            raise
+        except Exception as exc:  # noqa: BLE001 - try the next free model
+            last_error = exc
+            sys.stderr.write(
+                f"model {candidate} failed, trying next: {str(exc)[:120]}\n")
+            continue
+        if index:
+            sys.stderr.write(f"served by fallback model {candidate}\n")
+        _active_model = candidate
+        return text
+    raise last_error or RuntimeError("no free model available")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -242,15 +310,82 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": {"message": "not found"}})
 
+    def _presented_key(self):
+        """Accept both OpenAI (`Authorization: Bearer`) and Anthropic (`x-api-key`)."""
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            return auth[len("Bearer "):]
+        return self.headers.get("x-api-key", "")
+
+    def _anthropic_error(self, code, message):
+        self._send(code, {"type": "error",
+                          "error": {"type": "invalid_request_error", "message": message}})
+
+    def _send_anthropic_stream(self, model, text, usage):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def event(name, data):
+            self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+
+        event("message_start", {"type": "message_start", "message": {
+            "id": "msg_gateway", "type": "message", "role": "assistant",
+            "model": model, "content": [], "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {"input_tokens": usage["input_tokens"], "output_tokens": 0}}})
+        event("content_block_start", {"type": "content_block_start", "index": 0,
+                                      "content_block": {"type": "text", "text": ""}})
+        event("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                      "delta": {"type": "text_delta", "text": text}})
+        event("content_block_stop", {"type": "content_block_stop", "index": 0})
+        event("message_delta", {"type": "message_delta",
+                                "delta": {"stop_reason": "end_turn",
+                                          "stop_sequence": None},
+                                "usage": {"output_tokens": usage["output_tokens"]}})
+        event("message_stop", {"type": "message_stop"})
+
+    def _anthropic(self, body):
+        """Serve POST /v1/messages in the Anthropic shape."""
+        prompt = build_prompt(anthropic_messages(body)).strip()
+        if not prompt:
+            return self._anthropic_error(400, "messages required")
+        text = run_model(resolve_model(body.get("model")), prompt)
+        model = body.get("model") or PUBLIC_MODEL
+        usage = {"input_tokens": estimate_tokens(prompt),
+                 "output_tokens": estimate_tokens(text)}
+        if body.get("stream"):
+            return self._send_anthropic_stream(model, text, usage)
+        self._send(200, {
+            "id": "msg_gateway",
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": usage,
+        })
+
     def do_POST(self):
-        if self.path.rstrip("/") != "/v1/chat/completions":
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path not in ("/v1/chat/completions", "/v1/messages",
+                        "/v1/messages/count_tokens"):
             return self._send(404, {"error": {"message": "not found"}})
         key = self.server.api_key
-        if key and self.headers.get("Authorization", "") != f"Bearer {key}":
+        if key and self._presented_key() != key:
             return self._send(401, {"error": {"message": "invalid api key"}})
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
+            if path == "/v1/messages":
+                return self._anthropic(body)
+            if path == "/v1/messages/count_tokens":
+                prompt = build_prompt(anthropic_messages(body)).strip()
+                return self._send(200, {"input_tokens": estimate_tokens(prompt)})
             requested = body.get("model")
             if body.get("tools"):
                 if self._proxy_tools(body, requested):

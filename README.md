@@ -92,7 +92,7 @@ curl -s http://127.0.0.1:8765/health
 ```
 
 ```json
-{"status": "ok", "model": "default", "free_models": 10}
+{"status": "ok", "model": "default", "free_models": 9}
 ```
 
 ```bash
@@ -137,13 +137,15 @@ Full details, including arm64 notes: [SETUP.md](SETUP.md).
 ## API reference
 
 All endpoints except `/health` require
-`Authorization: Bearer <GATEWAY_API_KEY>`.
+`Authorization: Bearer <GATEWAY_API_KEY>` or, for Anthropic clients, `x-api-key`.
 
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/health` | Liveness + active model |
 | `GET` | `/v1/models` | Model list (OpenAI shape) |
-| `POST` | `/v1/chat/completions` | Chat completion |
+| `POST` | `/v1/chat/completions` | Chat completion (OpenAI) |
+| `POST` | `/v1/messages` | Messages (Anthropic) |
+| `POST` | `/v1/messages/count_tokens` | Token estimate (Anthropic) |
 
 ### Chat completion
 
@@ -184,6 +186,62 @@ print(client.chat.completions.create(
     messages=[{"role": "user", "content": "Say OK"}],
 ).choices[0].message.content)
 ```
+
+### Anthropic clients
+
+The gateway also speaks the Anthropic Messages shape, so the Anthropic SDK and
+Claude Code can use it.
+
+```python
+import anthropic
+
+client = anthropic.Anthropic(
+    base_url="http://127.0.0.1:8765",
+    api_key="local-secret",
+)
+print(client.messages.create(
+    model="default",
+    max_tokens=256,
+    messages=[{"role": "user", "content": "Say OK"}],
+).content[0].text)
+```
+
+```bash
+curl -s http://127.0.0.1:8765/v1/messages \
+  -H "x-api-key: local-secret" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"default","max_tokens":256,
+       "messages":[{"role":"user","content":"Say OK"}]}'
+```
+
+Claude Code reads its endpoint from settings, and values already present in
+`~/.claude/settings.json` win over exported shell variables. Point a settings
+file at the gateway and pass it explicitly:
+
+```json
+{
+  "apiKeyHelper": "echo local-secret",
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8765",
+    "ANTHROPIC_MODEL": "default",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "default",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "default",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "default",
+    "ANTHROPIC_SMALL_FAST_MODEL": "default"
+  }
+}
+```
+
+```bash
+claude --settings ./gateway-settings.json -p "Explain this error: ECONNREFUSED"
+```
+
+> **Tool use is not forwarded.** The upstream model is driven as a plain text
+> completion, so `tools` in the request are ignored. Claude Code works as a
+> question-and-answer client through this gateway, but its file, shell and edit
+> tools will not fire. For agentic runs, point Claude Code at a provider that
+> supports native tool calls.
 
 ### Streaming
 
